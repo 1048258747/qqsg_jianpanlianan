@@ -22,6 +22,7 @@ import json
 import ctypes
 import subprocess
 import tempfile
+import base64
 import urllib.request
 import webbrowser
 from ctypes import wintypes, windll
@@ -53,11 +54,20 @@ VERSION = "1.1.0"
 
 REPO_SLUG = "1048258747/qqsg_jianpanlianan"
 RELEASES_PAGE = f"https://github.com/{REPO_SLUG}/releases/latest"
-# 依次尝试多个源，取版本号最高的那份（jsDelivr 国内可达但有缓存，raw 更新及时但可能被墙）
+# 依次尝试多个源，取版本号最高的那份；国内访问 GitHub raw 不稳定，优先用 API 与 jsDelivr 镜像
 UPDATE_MANIFEST_URLS = [
-    f"https://cdn.jsdelivr.net/gh/{REPO_SLUG}@main/version.json",
-    f"https://raw.githubusercontent.com/{REPO_SLUG}/main/version.json",
+    f"https://api.github.com/repos/{REPO_SLUG}/contents/version.json",
+    f"https://gcore.jsdelivr.net/gh/{REPO_SLUG}@main/version.json",
+    f"https://fastly.jsdelivr.net/gh/{REPO_SLUG}@main/version.json",
 ]
+
+
+def parse_manifest(raw_bytes):
+    """解析更新清单，兼容 GitHub API contents 接口的 base64 包装格式"""
+    data = json.loads(raw_bytes.decode('utf-8'))
+    if isinstance(data, dict) and data.get('encoding') == 'base64' and data.get('content'):
+        data = json.loads(base64.b64decode(data['content']).decode('utf-8'))
+    return data
 
 
 def parse_version(text):
@@ -1221,7 +1231,7 @@ class KeyPresserGUI:
             try:
                 req = urllib.request.Request(url, headers={'User-Agent': 'qqsg-keypresser'})
                 with urllib.request.urlopen(req, timeout=6) as resp:
-                    data = json.loads(resp.read().decode('utf-8'))
+                    data = parse_manifest(resp.read())
                 if isinstance(data, dict) and data.get('version'):
                     if manifest is None or parse_version(data['version']) > parse_version(manifest['version']):
                         manifest = data
