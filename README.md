@@ -109,18 +109,20 @@ pyinstaller "QQ三国键盘连按.spec" --noconfirm
 }
 ```
 
-清单会从 jsDelivr 与 raw.githubusercontent 两个源读取，**取版本号更高的那份**（兼顾国内可达性与时效性）。
+清单会依次从 **GitHub API**、**jsDelivr 的 gcore / fastly 镜像**读取，**取版本号更高的那份**。国内访问 GitHub raw 不稳定，因此不再使用 raw 源；API 源更新最快，镜像作为兜底。
 
 ### 发布新版本流程
 
 1. 修改 `main.py` 里的 `VERSION`（例如 `1.1.0` → `1.2.0`）
 2. 重新打包：`pyinstaller "QQ三国键盘连按.spec" --noconfirm`
 3. 在 GitHub 仓库 **Releases → Draft a new release**，Tag 填 `v1.2.0`
-4. 把 `dist/QQ三国键盘连按.exe` **原样上传为附件**（文件名保持不变）
-5. 编辑仓库根目录 `version.json`：`version` 改为 `1.2.0`，`notes` 写更新说明，`download_url` 改成新附件的下载地址
+4. 把 `dist/QQ三国键盘连按.exe` 以 **ASCII 文件名** `QQSG-KeyPresser.exe` 上传为附件（避免中文名在不同环境被转码）
+5. 编辑仓库根目录 `version.json`：`version` 改为 `1.2.0`，`notes` 写更新说明，`download_url` 改为：
+   `https://github.com/1048258747/qqsg_jianpanlianan/releases/download/v1.2.0/QQSG-KeyPresser.exe`
 6. 提交推送 `version.json`，旧版本用户下次启动即可收到升级提示
 
-> 注意：`version.json` 的 `download_url` 里中文文件名需要 URL 编码（如 `QQ%E4%B8%89%E5%9B%BD...exe`），在浏览器里右键附件选"复制链接地址"即可拿到正确格式。
+> jsDelivr 对分支内容有约 12 小时缓存，镜像延迟属正常现象；GitHub API 源是实时的，正常情况下用户能立即收到更新提示。
+> 也可以用命令行发版：`gh release create v1.2.0 "QQSG-KeyPresser.exe" --title "v1.2.0" --notes "更新说明"`。
 
 ## 按键支持
 
