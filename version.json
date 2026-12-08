@@ -1,0 +1,5 @@
+{
+  "version": "1.1.0",
+  "notes": "1. 新增在线更新（OTA）功能：启动自动检查新版本，可选择一键升级并自动重启\n2. 流程编辑器新增步骤上移 / 下移 / 删除 / 启用禁用按钮\n3. 点击窗口关闭按钮改为最小化到托盘，退出请右键托盘图标\n4. 优化界面布局与图标",
+  "download_url": "https://github.com/1048258747/qqsg_jianpanlianan/releases/download/v1.1.0/QQ%E4%B8%89%E5%9B%BD%E9%94%AE%E7%9B%98%E8%BF%9E%E6%8C%89.exe"
+}

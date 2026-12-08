@@ -3,3 +3,8 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+config.json
+templates/*.png
+templates/*.jpg
+templates/*.jpeg
+templates/*.bmp

@@ -20,6 +20,10 @@ import sys
 import os
 import json
 import ctypes
+import subprocess
+import tempfile
+import urllib.request
+import webbrowser
 from ctypes import wintypes, windll
 
 import cv2
@@ -43,6 +47,75 @@ def resource_path(rel):
     """返回资源文件的绝对路径，兼容 PyInstaller 打包后的临时目录"""
     base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, rel)
+
+
+VERSION = "1.1.0"
+
+REPO_SLUG = "1048258747/qqsg_jianpanlianan"
+RELEASES_PAGE = f"https://github.com/{REPO_SLUG}/releases/latest"
+# 依次尝试多个源，取版本号最高的那份（jsDelivr 国内可达但有缓存，raw 更新及时但可能被墙）
+UPDATE_MANIFEST_URLS = [
+    f"https://cdn.jsdelivr.net/gh/{REPO_SLUG}@main/version.json",
+    f"https://raw.githubusercontent.com/{REPO_SLUG}/main/version.json",
+]
+
+
+def parse_version(text):
+    """把 '1.2.3' 这类版本号转成可比较的元组"""
+    nums = re.findall(r'\d+', str(text))
+    return tuple(int(n) for n in nums[:4]) if nums else (0,)
+
+
+def app_dir():
+    """程序所在目录：打包后为 exe 所在目录，源码运行为脚本目录"""
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+APP_DIR = app_dir()
+TEMPLATES_DIR = os.path.join(APP_DIR, 'templates')
+CONFIG_PATH = os.path.join(APP_DIR, 'config.json')
+IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp')
+
+
+def resolve_template_path(path):
+    """解析模板图片路径：相对路径按 templates 目录解析，绝对路径原样返回"""
+    if not path:
+        return ''
+    path = os.path.expandvars(os.path.expanduser(str(path)))
+    if os.path.isabs(path):
+        return path
+    return os.path.join(TEMPLATES_DIR, path)
+
+
+def list_template_images():
+    """列出 templates 目录下可用的图片文件名"""
+    try:
+        names = [n for n in os.listdir(TEMPLATES_DIR) if n.lower().endswith(IMAGE_EXTS)]
+    except OSError:
+        return []
+    return sorted(names, key=str.lower)
+
+
+def load_config():
+    """读取本地配置，损坏或不存在时返回空配置"""
+    try:
+        with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(data):
+    """保存本地配置，失败时返回 False（不影响主流程）"""
+    try:
+        with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
 
 
 # ==================== 图像识别与鼠标控制模块 ====================
@@ -438,7 +511,7 @@ class FlowEngine:
             return True, None
 
     def _execute_image_click(self, params):
-        template_path = params.get('template_path', '')
+        template_path = resolve_template_path(params.get('template_path', ''))
         button = params.get('button', 'left')
         clicks = params.get('clicks', 1)
         confidence = params.get('confidence')
@@ -460,7 +533,7 @@ class FlowEngine:
         return True, None
 
     def _execute_image_check(self, params, all_steps, current_idx):
-        template_path = params.get('template_path', '')
+        template_path = resolve_template_path(params.get('template_path', ''))
         confidence = params.get('confidence')
         condition = params.get('condition', 'exists')
         if_true_goto = params.get('if_true_goto')
@@ -532,7 +605,7 @@ class FlowEngine:
 
     def _execute_loop_start(self, params, all_steps, current_idx):
         loop_count = params.get('loop_count', 1)
-        loop_until_image = params.get('loop_until_image')
+        loop_until_image = resolve_template_path(params.get('loop_until_image'))
         loop_until_confidence = params.get('loop_until_image_confidence')
         loop_depth = 1
         end_idx = current_idx + 1
@@ -566,7 +639,7 @@ class FlowEngine:
 
     def _execute_condition(self, params, all_steps, current_idx):
         condition_type = params.get('condition_type', 'image_exists')
-        template_path = params.get('template_path', '')
+        template_path = resolve_template_path(params.get('template_path', ''))
         confidence = params.get('confidence')
         if not os.path.exists(template_path):
             self.log(f"模板文件不存在: {template_path}")
@@ -945,10 +1018,24 @@ class KeyPresserGUI:
         self.tray_icon = None
         self.tray_thread = None
         self.is_window_hidden = False
+        self._tray_hint_shown = False
+
+        self._update_checking = False
+        self._update_installing = False
 
         self._hotkey_name = 'F8'
         self._hotkey_tid = None
         self._hotkey_ready = threading.Event()
+
+        try:
+            os.makedirs(TEMPLATES_DIR, exist_ok=True)
+        except Exception:
+            pass
+        self.config = load_config()
+        self.saved_key_sequences = [
+            s for s in self.config.get('key_sequences', [])
+            if isinstance(s, str) and s.strip()
+        ]
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -958,6 +1045,8 @@ class KeyPresserGUI:
 
         if TRAY_AVAILABLE:
             self._setup_tray()
+
+        self.root.after(2500, lambda: self._check_update(silent=True))
 
     def _font(self, size=13, weight='normal'):
         return ctk.CTkFont(family=self.FONT_FAMILY, size=size, weight=weight)
@@ -1083,32 +1172,24 @@ class KeyPresserGUI:
     def _hide_to_tray(self):
         self.is_window_hidden = True
         self.root.withdraw()
-        self._log_message("窗口已隐藏到系统托盘，点击托盘图标可显示")
+        self._log_message("窗口已隐藏到系统托盘，右键托盘图标可退出程序")
+        if self.tray_icon and not self._tray_hint_shown:
+            self._tray_hint_shown = True
+            try:
+                self.tray_icon.notify("程序已最小化到托盘，右键图标可退出", "QQ三国键盘连按工具")
+            except Exception:
+                pass
 
     def _center_window(self):
         x = (self.root.winfo_screenwidth() - self.WIN_W) // 2
         y = (self.root.winfo_screenheight() - self.WIN_H) // 2
         self.root.geometry(f'{self.WIN_W}x{self.WIN_H}+{x}+{y}')
 
-    def _toggle_window_visibility(self):
-        if self.is_window_hidden:
-            self._restore_window()
-        else:
-            self._hide_to_tray()
-
     def _on_close(self):
         if TRAY_AVAILABLE and self.tray_icon:
-            result = messagebox.askyesnocancel("退出确认", "是否完全退出程序？\n\n选择'否'则隐藏到系统托盘")
-            if result is None:
-                return
-            elif result:
-                self._do_exit()
-            else:
-                self._hide_to_tray()
+            self._hide_to_tray()
         else:
-            result = messagebox.askyesnocancel("退出确认", "是否退出程序？")
-            if result:
-                self._do_exit()
+            self._do_exit()
 
     def _do_exit(self):
         if self.auto_key_presser.is_running():
@@ -1122,7 +1203,183 @@ class KeyPresserGUI:
                 pass
         self.root.destroy()
 
-    def _exit_application(self):
+    # ==================== 在线更新 ====================
+
+    def _check_update(self, silent=True):
+        if self._update_checking or self._update_installing:
+            return
+        self._update_checking = True
+        if not silent:
+            self.update_btn.configure(state='disabled', text='检查中...')
+            self._log_message("正在检查更新...")
+        threading.Thread(target=self._check_update_worker, args=(silent,),
+                         daemon=True).start()
+
+    def _check_update_worker(self, silent):
+        manifest = None
+        for url in UPDATE_MANIFEST_URLS:
+            try:
+                req = urllib.request.Request(url, headers={'User-Agent': 'qqsg-keypresser'})
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    data = json.loads(resp.read().decode('utf-8'))
+                if isinstance(data, dict) and data.get('version'):
+                    if manifest is None or parse_version(data['version']) > parse_version(manifest['version']):
+                        manifest = data
+            except Exception:
+                continue
+        self._update_checking = False
+        self.root.after(0, lambda: self.update_btn.configure(state='normal', text='检查更新'))
+
+        if not manifest:
+            if not silent:
+                self._log_message("检查更新失败：无法获取版本信息（不影响使用）")
+            return
+
+        latest = str(manifest.get('version', '')).strip()
+        if parse_version(latest) <= parse_version(VERSION):
+            if not silent:
+                self._log_message(f"当前已是最新版本 v{VERSION}")
+            return
+
+        notes = manifest.get('notes', '')
+        url = manifest.get('download_url', '')
+        self.root.after(0, lambda: self._show_update_dialog(latest, notes, url))
+
+    def _show_update_dialog(self, latest, notes, url):
+        C = self.C
+        dlg = ctk.CTkToplevel(self.root)
+        dlg.title("发现新版本")
+        dlg.configure(fg_color=C['bg'])
+        dlg.geometry("470x380")
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+
+        wrap = ctk.CTkFrame(dlg, fg_color='transparent')
+        wrap.pack(fill='both', expand=True, padx=18, pady=16)
+
+        ctk.CTkLabel(wrap, text=f"发现新版本 v{latest}", font=self._font(17, 'bold'),
+                     text_color=C['fg']).pack(anchor='w')
+        ctk.CTkLabel(wrap, text=f"当前版本 v{VERSION}　·　升级后自动重启，暂不升级不影响使用",
+                     font=self._font(11), text_color=C['dim']).pack(anchor='w', pady=(3, 10))
+
+        box = ctk.CTkTextbox(wrap, corner_radius=8, fg_color=C['log_bg'],
+                             border_color=C['border'], border_width=1,
+                             text_color='#c8cdd8', font=self._font(12), wrap='word')
+        box.pack(fill='both', expand=True)
+        box.insert('1.0', notes or "（本次更新暂无说明）")
+        box.configure(state='disabled')
+
+        bar = ctk.CTkFrame(wrap, fg_color='transparent')
+        bar.pack(fill='x', pady=(14, 0))
+        ctk.CTkButton(bar, text="立即升级", width=112, height=36, corner_radius=8,
+                      fg_color=C['success'], hover_color=C['success_h'],
+                      font=self._font(13, 'bold'),
+                      command=lambda: self._start_update(dlg, url)).pack(side='right')
+        ctk.CTkButton(bar, text="暂不升级", width=100, height=36, corner_radius=8,
+                      fg_color=C['input_hl'], hover_color=C['border'],
+                      font=self._font(13),
+                      command=dlg.destroy).pack(side='right', padx=(0, 10))
+        ctk.CTkButton(bar, text="打开下载页", width=104, height=36, corner_radius=8,
+                      fg_color=C['input_hl'], hover_color=C['border'],
+                      font=self._font(13),
+                      command=lambda: webbrowser.open(RELEASES_PAGE)).pack(side='left')
+
+        dlg.update_idletasks()
+        if self.root.winfo_viewable():
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+        else:
+            rw, rh = self.WIN_W, self.WIN_H
+            rx = (self.root.winfo_screenwidth() - rw) // 2
+            ry = (self.root.winfo_screenheight() - rh) // 2
+        x = rx + (rw - dlg.winfo_width()) // 2
+        y = ry + (rh - dlg.winfo_height()) // 3
+        dlg.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        dlg.lift()
+        dlg.focus_force()
+
+    def _start_update(self, dlg, url):
+        dlg.destroy()
+        if not url:
+            self._log_message("未提供下载地址，已为你打开下载页")
+            webbrowser.open(RELEASES_PAGE)
+            return
+        if not getattr(sys, 'frozen', False):
+            self._log_message("源码运行模式无法自动替换，已打开下载页")
+            webbrowser.open(url)
+            return
+        if self._update_installing:
+            return
+        self._update_installing = True
+        self._log_message("开始下载新版本...")
+        threading.Thread(target=self._download_worker, args=(url,), daemon=True).start()
+
+    def _download_worker(self, url):
+        new_file = os.path.join(tempfile.gettempdir(), 'qqsg_update_new.exe')
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'qqsg-keypresser'})
+            with urllib.request.urlopen(req, timeout=30) as resp, open(new_file, 'wb') as f:
+                total = int(resp.headers.get('Content-Length') or 0)
+                got, last = 0, -1
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+                    if total:
+                        pct = got * 100 // total
+                        if pct >= last + 10:
+                            last = pct
+                            self._log_message(f"下载中... {pct}%")
+        except Exception as e:
+            self._update_installing = False
+            self._log_message(f"下载失败: {e}")
+            self.root.after(0, lambda: messagebox.showerror(
+                "更新失败", "下载失败，请稍后重试，或点击\"打开下载页\"手动下载。"))
+            return
+        if os.path.getsize(new_file) < 1024 * 1024:
+            self._update_installing = False
+            self._log_message("下载文件异常，已取消更新")
+            return
+        self._log_message("下载完成，正在替换并重启...")
+        self.root.after(0, lambda: self._apply_update(new_file, sys.executable))
+
+    def _apply_update(self, new_file, target):
+        bat = os.path.join(tempfile.gettempdir(), 'qqsg_update.bat')
+        pid = os.getpid()
+        script = f'''@echo off
+:wait
+tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul
+if not errorlevel 1 (
+    ping -n 2 127.0.0.1 >nul
+    goto wait
+)
+set n=0
+:move
+move /y "{new_file}" "{target}" >nul 2>nul
+if not errorlevel 1 goto done
+set /a n+=1
+if %n% geq 20 goto fail
+ping -n 2 127.0.0.1 >nul
+goto move
+:done
+start "" "{target}"
+:fail
+del "%~f0"
+'''
+        try:
+            with open(bat, 'w', encoding='mbcs') as f:
+                f.write(script)
+            DETACHED_PROCESS = 0x00000008
+            CREATE_NO_WINDOW = 0x08000000
+            subprocess.Popen(['cmd', '/c', bat],
+                             creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW,
+                             close_fds=True)
+        except Exception as e:
+            self._update_installing = False
+            self._log_message(f"启动更新脚本失败: {e}")
+            return
         self._do_exit()
 
     def _card(self, parent, title, expand=False):
@@ -1189,7 +1446,14 @@ class KeyPresserGUI:
         self.hotkey_badge = ctk.CTkLabel(status_card,
                                          text=f"快捷键 {self._hotkey_name} 开始/停止",
                                          font=self._font(12), text_color=C['dim'])
-        self.hotkey_badge.pack(anchor='w', padx=12, pady=(2, 10))
+        self.hotkey_badge.pack(anchor='w', padx=12, pady=(2, 6))
+        self.update_btn = ctk.CTkButton(status_card, text="检查更新", height=30,
+                                        corner_radius=8, fg_color=C['input_hl'],
+                                        hover_color=C['border'], font=self._font(12),
+                                        command=lambda: self._check_update(silent=False))
+        self.update_btn.pack(fill='x', padx=12, pady=(0, 6))
+        ctk.CTkLabel(status_card, text=f"版本 v{VERSION}", font=self._font(11),
+                     text_color=C['dim']).pack(anchor='w', padx=12, pady=(0, 10))
 
         # ===== 内容区 =====
         self.content = ctk.CTkFrame(self.root, fg_color='transparent')
@@ -1283,11 +1547,27 @@ class KeyPresserGUI:
         r.pack(fill='x', pady=(0, 8))
         ctk.CTkLabel(r, text="按键序列", font=self._font(), text_color=C['fg']).pack(side='left', padx=(0, 10))
         self.keys_var = tk.StringVar(value="")
-        ctk.CTkEntry(r, textvariable=self.keys_var, width=330, height=32,
+        ctk.CTkEntry(r, textvariable=self.keys_var, width=250, height=32,
                      fg_color=C['input'], border_color=C['border'],
-                     text_color=C['fg'], font=self._font()).pack(side='left', padx=(0, 10))
-        ctk.CTkLabel(r, text="多个按键用逗号分隔", font=self._font(12),
-                     text_color=C['dim']).pack(side='left')
+                     text_color=C['fg'], font=self._font()).pack(side='left', padx=(0, 8))
+        ctk.CTkButton(r, text="保存", width=60, height=32, corner_radius=8,
+                      fg_color=C['accent'], hover_color=C['accent_h'],
+                      font=self._font(12), command=self._save_key_sequence).pack(side='left', padx=(0, 8))
+        self.seq_preset_combo = ctk.CTkComboBox(
+            r, values=self.saved_key_sequences or ["（暂无保存的序列）"],
+            width=170, height=32, state='readonly',
+            fg_color=C['input'], border_color=C['border'],
+            button_color=C['input_hl'], button_hover_color=C['border'],
+            dropdown_fg_color=C['input'], dropdown_text_color=C['fg'],
+            dropdown_hover_color=C['accent'], text_color=C['fg'], font=self._font(12),
+            command=self._on_seq_preset_selected)
+        self.seq_preset_combo.pack(side='left', padx=(0, 8))
+        self.seq_preset_combo.set("选择已保存序列" if self.saved_key_sequences else "（暂无保存的序列）")
+        ctk.CTkButton(r, text="删除", width=60, height=32, corner_radius=8,
+                      fg_color=C['input_hl'], hover_color=C['border'],
+                      font=self._font(12), command=self._delete_key_sequence).pack(side='left')
+        ctk.CTkLabel(body, text="多个按键用逗号分隔；保存后可随时从下拉框选择", font=self._font(12),
+                     text_color=C['dim']).pack(anchor='w', pady=(0, 8))
 
         r = ctk.CTkFrame(body, fg_color='transparent')
         r.pack(fill='x', pady=(0, 8))
@@ -1365,7 +1645,10 @@ class KeyPresserGUI:
                       command=self._save_flow).pack(side='left', padx=(0, 8))
         ctk.CTkButton(btns, text="清空流程", width=96, height=30, fg_color=C['input_hl'],
                       hover_color=C['border'], font=self._font(),
-                      command=self._clear_flow).pack(side='left')
+                      command=self._clear_flow).pack(side='left', padx=(0, 8))
+        ctk.CTkButton(btns, text="模板目录", width=96, height=30, fg_color=C['input_hl'],
+                      hover_color=C['border'], font=self._font(),
+                      command=self._open_templates_dir).pack(side='left')
 
         # ===== 添加步骤 =====
         card, body = self._card(page, "添加步骤")
@@ -1391,8 +1674,17 @@ class KeyPresserGUI:
         card, body = self._card(page, "流程步骤（双击编辑）", expand=True)
         card.grid(row=2, column=0, sticky='nsew', pady=(0, 12))
 
+        op = ctk.CTkFrame(body, fg_color='transparent')
+        op.pack(side='bottom', fill='x', pady=(8, 0))
+        for text, cmd in (("上移", self._move_step_up), ("下移", self._move_step_down),
+                          ("编辑", self._edit_selected_step), ("删除", self._delete_step),
+                          ("启用/禁用", self._toggle_step_enabled)):
+            ctk.CTkButton(op, text=text, width=84, height=30, fg_color=C['input_hl'],
+                          hover_color=C['border'], font=self._font(12),
+                          command=cmd).pack(side='left', padx=(0, 8))
+
         tree_wrap = ctk.CTkFrame(body, fg_color='transparent')
-        tree_wrap.pack(fill='both', expand=True)
+        tree_wrap.pack(side='top', fill='both', expand=True)
         columns = ('序号', '类型', '描述', '状态')
         self.step_tree = ttk.Treeview(tree_wrap, columns=columns, show='headings', height=8)
         widths = {'序号': (50, 'center'), '类型': (110, 'center'), '描述': (420, 'w'), '状态': (70, 'center')}
@@ -1407,15 +1699,6 @@ class KeyPresserGUI:
         scrollbar.pack(side='right', fill='y')
         self.step_tree.configure(yscrollcommand=scrollbar.set)
         self.step_tree.bind('<Double-1>', self._edit_step)
-
-        op = ctk.CTkFrame(body, fg_color='transparent')
-        op.pack(fill='x', pady=(8, 0))
-        for text, cmd in (("上移", self._move_step_up), ("下移", self._move_step_down),
-                          ("编辑", self._edit_selected_step), ("删除", self._delete_step),
-                          ("启用/禁用", self._toggle_step_enabled)):
-            ctk.CTkButton(op, text=text, width=84, height=30, fg_color=C['input_hl'],
-                          hover_color=C['border'], font=self._font(12),
-                          command=cmd).pack(side='left', padx=(0, 8))
 
         # ===== 流程控制 =====
         card, body = self._card(page, "流程控制")
@@ -1525,6 +1808,45 @@ class KeyPresserGUI:
         keys = re.split(r'[,;\s]+', keys_str.strip())
         return [k for k in keys if k]
 
+    def _refresh_seq_presets(self, selected=None):
+        values = self.saved_key_sequences or ["（暂无保存的序列）"]
+        self.seq_preset_combo.configure(values=values)
+        if selected in self.saved_key_sequences:
+            self.seq_preset_combo.set(selected)
+        else:
+            self.seq_preset_combo.set("选择已保存序列" if self.saved_key_sequences
+                                      else "（暂无保存的序列）")
+
+    def _save_key_sequence(self):
+        seq = self.keys_var.get().strip()
+        if not seq:
+            messagebox.showwarning("提示", "请先输入按键序列再保存")
+            return
+        if seq in self.saved_key_sequences:
+            self._log_message(f"该按键序列已保存过: {seq}")
+        else:
+            self.saved_key_sequences.append(seq)
+            self.config['key_sequences'] = self.saved_key_sequences
+            if not save_config(self.config):
+                messagebox.showerror("保存失败", "无法写入配置文件，请检查程序目录权限")
+                self.saved_key_sequences.remove(seq)
+                return
+            self._log_message(f"已保存按键序列: {seq}")
+        self._refresh_seq_presets(seq)
+
+    def _delete_key_sequence(self):
+        seq = self.seq_preset_combo.get().strip()
+        if seq in self.saved_key_sequences:
+            self.saved_key_sequences.remove(seq)
+            self.config['key_sequences'] = self.saved_key_sequences
+            save_config(self.config)
+            self._log_message(f"已删除按键序列: {seq}")
+        self._refresh_seq_presets()
+
+    def _on_seq_preset_selected(self, value):
+        if value in self.saved_key_sequences:
+            self.keys_var.set(value)
+
     def _start_key_press(self):
         if self.auto_key_presser.is_running():
             return
@@ -1616,6 +1938,14 @@ class KeyPresserGUI:
             self.flow_steps = []
             self._refresh_step_list()
             self._log_message("流程已清空")
+
+    def _open_templates_dir(self):
+        try:
+            os.makedirs(TEMPLATES_DIR, exist_ok=True)
+            os.startfile(TEMPLATES_DIR)
+            self._log_message(f"已打开模板目录: {TEMPLATES_DIR}")
+        except Exception as e:
+            messagebox.showerror("错误", f"无法打开模板目录: {e}")
 
     def _add_step(self, step_type):
         step = FlowStep(step_type)
@@ -1842,22 +2172,30 @@ class KeyPresserGUI:
         ctk.CTkLabel(parent, text=label, font=self._font(),
                      text_color=C['fg']).grid(row=row, column=0, sticky='w', padx=(14, 10), pady=6)
         var = tk.StringVar(value='' if params.get(key) is None else str(params.get(key, '')))
-        entry = ctk.CTkEntry(parent, textvariable=var, width=250, height=30,
-                             fg_color=C['input'], border_color=C['border'],
-                             text_color=C['fg'], font=self._font())
-        entry.grid(row=row, column=1, sticky='w', pady=6)
-        self._dialog_vars.append((key, var, kind))
         if is_file:
-            def browse():
-                filepath = filedialog.askopenfilename(
-                    title="选择图像文件",
-                    filetypes=[("Image files", "*.png *.jpg *.jpeg *.bmp"), ("All files", "*.*")]
-                )
-                if filepath:
-                    var.set(filepath)
-            ctk.CTkButton(parent, text="浏览", command=browse, width=64, height=30,
+            images = list_template_images()
+            combo = ctk.CTkComboBox(
+                parent, variable=var, values=images or [''],
+                width=250, height=30,
+                fg_color=C['input'], border_color=C['border'],
+                button_color=C['input_hl'], button_hover_color=C['border'],
+                dropdown_fg_color=C['input'], dropdown_text_color=C['fg'],
+                dropdown_hover_color=C['accent'],
+                text_color=C['fg'], font=self._font())
+            combo.grid(row=row, column=1, sticky='w', pady=6)
+
+            def refresh():
+                combo.configure(values=list_template_images() or [''])
+                self._log_message("已刷新模板图片列表")
+            ctk.CTkButton(parent, text="刷新", command=refresh, width=56, height=30,
                           fg_color=C['input_hl'], hover_color=C['border'],
                           font=self._font(12)).grid(row=row, column=2, padx=(8, 0))
+        else:
+            entry = ctk.CTkEntry(parent, textvariable=var, width=250, height=30,
+                                 fg_color=C['input'], border_color=C['border'],
+                                 text_color=C['fg'], font=self._font())
+            entry.grid(row=row, column=1, sticky='w', pady=6)
+        self._dialog_vars.append((key, var, kind))
 
     def _add_combo(self, parent, row, params, key, values, label=""):
         C = self.C
