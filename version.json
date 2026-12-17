@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
-  "notes": "1. 新增在线更新（OTA）功能：启动自动检查新版本，可选择一键升级并自动重启\n2. 流程编辑器新增步骤上移 / 下移 / 删除 / 启用禁用按钮\n3. 点击窗口关闭按钮改为最小化到托盘，退出请右键托盘图标\n4. 优化界面布局与图标",
-  "download_url": "https://github.com/1048258747/qqsg_jianpanlianan/releases/download/v1.1.0/QQSG-KeyPresser.exe"
+  "version": "1.2.0",
+  "notes": "1. 新增后台模式：流程执行不抢前台，窗口被遮挡也能识别和点击（PrintWindow + 窗口消息），不支持的窗口自动回退前台\n2. 新增按键序列预设保存与下拉选择、模板目录选择与刷新\n3. 新增安全说明：不读内存、不注入、不挂钩子，仅使用系统公开接口\n4. 流程步骤按钮修复与退出方式优化（关闭窗口最小化到托盘）",
+  "download_url": "https://github.com/1048258747/qqsg_jianpanlianan/releases/download/v1.2.0/QQSG-KeyPresser.exe"
 }

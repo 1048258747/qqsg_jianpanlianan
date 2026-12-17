@@ -50,7 +50,7 @@ def resource_path(rel):
     return os.path.join(base, rel)
 
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 REPO_SLUG = "1048258747/qqsg_jianpanlianan"
 RELEASES_PAGE = f"https://github.com/{REPO_SLUG}/releases/latest"
@@ -128,11 +128,239 @@ def save_config(data):
         return False
 
 
+# ==================== 后台窗口截图与后台输入（Win32 公开接口） ====================
+# 仅使用 PrintWindow / PostMessage 等系统公开接口：
+# 不读取游戏内存、不注入进程、不安装钩子，也不改动游戏文件。
+
+_bg_user32 = ctypes.WinDLL('user32', use_last_error=True)
+_bg_gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
+
+_bg_user32.GetDC.argtypes = [wintypes.HWND]
+_bg_user32.GetDC.restype = wintypes.HDC
+_bg_user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+_bg_user32.ReleaseDC.restype = ctypes.c_int
+_bg_user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+_bg_user32.PrintWindow.restype = wintypes.BOOL
+_bg_user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+_bg_user32.GetClientRect.restype = wintypes.BOOL
+_bg_user32.IsIconic.argtypes = [wintypes.HWND]
+_bg_user32.IsIconic.restype = wintypes.BOOL
+_bg_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+_bg_user32.ShowWindow.restype = wintypes.BOOL
+_bg_user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+_bg_user32.ClientToScreen.restype = wintypes.BOOL
+_bg_user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+_bg_user32.ScreenToClient.restype = wintypes.BOOL
+_bg_user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_bg_user32.PostMessageW.restype = wintypes.BOOL
+
+_bg_gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+_bg_gdi32.CreateCompatibleDC.restype = wintypes.HDC
+_bg_gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+_bg_gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+_bg_gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+_bg_gdi32.SelectObject.restype = wintypes.HGDIOBJ
+_bg_gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+_bg_gdi32.DeleteObject.restype = wintypes.BOOL
+_bg_gdi32.DeleteDC.argtypes = [wintypes.HDC]
+_bg_gdi32.DeleteDC.restype = wintypes.BOOL
+_bg_gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+                               ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+_bg_gdi32.GetDIBits.restype = ctypes.c_int
+
+PW_CLIENTONLY = 0x00000001
+PW_RENDERFULLCONTENT = 0x00000002
+SW_SHOWNOACTIVATE = 4
+
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK = 0x0201, 0x0202, 0x0203
+WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK = 0x0204, 0x0205, 0x0206
+WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDBLCLK = 0x0207, 0x0208, 0x0209
+MK_LBUTTON, MK_RBUTTON, MK_MBUTTON = 0x0001, 0x0002, 0x0010
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ('biSize', wintypes.DWORD), ('biWidth', wintypes.LONG), ('biHeight', wintypes.LONG),
+        ('biPlanes', wintypes.WORD), ('biBitCount', wintypes.WORD), ('biCompression', wintypes.DWORD),
+        ('biSizeImage', wintypes.DWORD), ('biXPelsPerMeter', wintypes.LONG),
+        ('biYPelsPerMeter', wintypes.LONG), ('biClrUsed', wintypes.DWORD),
+        ('biClrImportant', wintypes.DWORD),
+    ]
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [('bmiHeader', _BITMAPINFOHEADER), ('bmiColors', wintypes.DWORD * 3)]
+
+
+def ensure_window_visible(hwnd):
+    """最小化时恢复窗口但不抢焦点（后台模式需要有效的客户区）"""
+    try:
+        if _bg_user32.IsIconic(hwnd):
+            _bg_user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+            time.sleep(0.25)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def capture_window_client(hwnd):
+    """用 PrintWindow 抓取窗口客户区，返回 BGR numpy 数组；失败返回 None"""
+    rc = wintypes.RECT()
+    if not _bg_user32.GetClientRect(hwnd, ctypes.byref(rc)):
+        return None
+    w, h = rc.right - rc.left, rc.bottom - rc.top
+    if w <= 0 or h <= 0:
+        return None
+    hdc_win = _bg_user32.GetDC(hwnd)
+    if not hdc_win:
+        return None
+    hdc_mem = _bg_gdi32.CreateCompatibleDC(hdc_win)
+    hbmp = _bg_gdi32.CreateCompatibleBitmap(hdc_win, w, h)
+    if not hdc_mem or not hbmp:
+        if hdc_mem:
+            _bg_gdi32.DeleteDC(hdc_mem)
+        if hbmp:
+            _bg_gdi32.DeleteObject(hbmp)
+        _bg_user32.ReleaseDC(hwnd, hdc_win)
+        return None
+    try:
+        _bg_gdi32.SelectObject(hdc_mem, hbmp)
+        ok = _bg_user32.PrintWindow(hwnd, hdc_mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT)
+        if not ok:
+            return None
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = w
+        bmi.bmiHeader.biHeight = -h
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0
+        buf = ctypes.create_string_buffer(w * h * 4)
+        lines = _bg_gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
+        if lines == 0:
+            return None
+        arr = np.frombuffer(buf.raw, dtype=np.uint8).reshape((h, w, 4))
+        return arr[:, :, :3].copy()
+    finally:
+        _bg_gdi32.DeleteObject(hbmp)
+        _bg_gdi32.DeleteDC(hdc_mem)
+        _bg_user32.ReleaseDC(hwnd, hdc_win)
+
+
+def is_blank_capture(bgr):
+    """判断 PrintWindow 是否返回空白/纯色图（个别窗口不支持后台抓图）"""
+    if bgr is None or bgr.size == 0:
+        return True
+    std = float(bgr.std())
+    if std < 2.0:
+        return True
+    h, w = bgr.shape[:2]
+    step_x = max(1, w // 30)
+    step_y = max(1, h // 30)
+    sample = bgr[::step_y, ::step_x].reshape(-1, 3)
+    return len(np.unique(sample, axis=0)) <= 2 and std < 5.0
+
+
+def get_client_rect(hwnd):
+    rc = wintypes.RECT()
+    if not _bg_user32.GetClientRect(hwnd, ctypes.byref(rc)):
+        return None
+    return rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top
+
+
+def client_to_screen(hwnd, x, y):
+    pt = wintypes.POINT(int(x), int(y))
+    if not _bg_user32.ClientToScreen(hwnd, ctypes.byref(pt)):
+        return None
+    return pt.x, pt.y
+
+
+def screen_to_client(hwnd, x, y):
+    pt = wintypes.POINT(int(x), int(y))
+    if not _bg_user32.ScreenToClient(hwnd, ctypes.byref(pt)):
+        return None
+    return pt.x, pt.y
+
+
+def _mouse_lparam(x, y):
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+
+
+def background_click(hwnd, client_x, client_y, button='left', clicks=1, interval=0.08):
+    """向窗口投递后台鼠标点击消息（客户区坐标），不移动真实鼠标、不抢焦点"""
+    btn = (button or 'left').lower()
+    if btn == 'right':
+        down, up, dbl, mk = WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, MK_RBUTTON
+    elif btn == 'middle':
+        down, up, dbl, mk = WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDBLCLK, MK_MBUTTON
+    else:
+        down, up, dbl, mk = WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, MK_LBUTTON
+    lp = _mouse_lparam(client_x, client_y)
+    # 先发一次鼠标移动，部分窗口需要先收到 hover 才响应点击
+    _bg_user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp)
+    time.sleep(0.02)
+    count = max(1, int(clicks or 1))
+    for i in range(count):
+        if i > 0:
+            time.sleep(max(0.02, interval))
+            _bg_user32.PostMessageW(hwnd, dbl, mk, lp)
+        else:
+            _bg_user32.PostMessageW(hwnd, down, mk, lp)
+        time.sleep(0.03)
+        _bg_user32.PostMessageW(hwnd, up, 0, lp)
+    return True
+
+
+def background_mouse_move(hwnd, client_x, client_y):
+    _bg_user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, _mouse_lparam(client_x, client_y))
+
+
 # ==================== 图像识别与鼠标控制模块 ====================
 
 class ImageRecognizer:
     def __init__(self, confidence_threshold=0.8):
         self.confidence_threshold = confidence_threshold
+        self.background_mode = False
+        self.target_hwnd = None
+        self.last_coord_space = 'screen'  # 'screen' 屏幕坐标 / 'client' 窗口客户区坐标
+        self.debug_callback = None
+        self._bg_warned = False
+
+    def set_debug_callback(self, callback):
+        self.debug_callback = callback
+
+    def _log(self, message):
+        if self.debug_callback:
+            self.debug_callback(message)
+
+    def _capture(self, region=None):
+        """抓取待匹配图像，返回 (BGR 数组, offset_x, offset_y, 坐标空间)"""
+        if self.background_mode and self.target_hwnd:
+            try:
+                ensure_window_visible(self.target_hwnd)
+                img = capture_window_client(self.target_hwnd)
+                if img is not None and not is_blank_capture(img):
+                    self.last_coord_space = 'client'
+                    return img, 0, 0, 'client'
+                if not self._bg_warned:
+                    self._bg_warned = True
+                    self._log("后台截图返回空白（该窗口可能不支持），已回退前台截图")
+            except Exception as e:
+                if not self._bg_warned:
+                    self._bg_warned = True
+                    self._log(f"后台截图异常，已回退前台截图: {e}")
+        # 前台模式（或后台截图失败回退）：屏幕截图
+        if region:
+            screenshot = pyautogui.screenshot(region=region)
+            offset_x, offset_y = region[0], region[1]
+        else:
+            screenshot = pyautogui.screenshot()
+            offset_x, offset_y = 0, 0
+        screenshot_cv = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+        self.last_coord_space = 'screen'
+        return screenshot_cv, offset_x, offset_y, 'screen'
 
     def find_image_on_screen(self, template_path, region=None, confidence=None):
         start_time = time.time()
@@ -143,13 +371,7 @@ class ImageRecognizer:
         if template is None:
             return False, 0, 0, 0.0, f"无法加载模板图像: {template_path}"
         template_height, template_width = template.shape[:2]
-        if region:
-            screenshot = pyautogui.screenshot(region=region)
-            offset_x, offset_y = region[0], region[1]
-        else:
-            screenshot = pyautogui.screenshot()
-            offset_x, offset_y = 0, 0
-        screenshot_cv = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+        screenshot_cv, offset_x, offset_y, _space = self._capture(region)
         if template_height > screenshot_cv.shape[0] or template_width > screenshot_cv.shape[1]:
             return False, 0, 0, 0.0, "模板图像大于搜索区域"
         result = cv2.matchTemplate(screenshot_cv, template, cv2.TM_CCOEFF_NORMED)
@@ -171,13 +393,7 @@ class ImageRecognizer:
         if template is None:
             return []
         template_height, template_width = template.shape[:2]
-        if region:
-            screenshot = pyautogui.screenshot(region=region)
-            offset_x, offset_y = region[0], region[1]
-        else:
-            screenshot = pyautogui.screenshot()
-            offset_x, offset_y = 0, 0
-        screenshot_cv = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+        screenshot_cv, offset_x, offset_y, _space = self._capture(region)
         result = cv2.matchTemplate(screenshot_cv, template, cv2.TM_CCOEFF_NORMED)
         locations = np.where(result >= confidence)
         matches = []
@@ -253,9 +469,10 @@ class MouseController:
 
 class AutomationEngine:
     def __init__(self, confidence_threshold=0.8):
-        self.image_recognizer = ImageRecognizer(confidence_threshold)
-        self.mouse_controller = MouseController()
         self.debug_callback = None
+        self.image_recognizer = ImageRecognizer(confidence_threshold)
+        self.image_recognizer.set_debug_callback(self.log)
+        self.mouse_controller = MouseController()
 
     def set_debug_callback(self, callback):
         self.debug_callback = callback
@@ -264,6 +481,21 @@ class AutomationEngine:
         if self.debug_callback:
             self.debug_callback(message)
 
+    def set_background(self, enabled, hwnd=None):
+        """后台模式：用 PrintWindow 抓窗口客户区、用窗口消息点击"""
+        self.image_recognizer.background_mode = bool(enabled)
+        self.image_recognizer.target_hwnd = hwnd if enabled else None
+
+    def _click_at_match(self, x, y, button='left', clicks=1):
+        if (self.image_recognizer.last_coord_space == 'client'
+                and self.image_recognizer.target_hwnd):
+            background_click(self.image_recognizer.target_hwnd, x, y,
+                             button=button, clicks=clicks)
+            self.log(f"已后台点击位置: 客户区({x}, {y})")
+        else:
+            self.mouse_controller.click(x, y, button=button, clicks=clicks)
+            self.log(f"已点击位置: ({x}, {y})")
+
     def find_and_click(self, template_path, button='left', clicks=1, region=None, confidence=None, delay_before=0, delay_after=0.5):
         if delay_before > 0:
             time.sleep(delay_before)
@@ -271,8 +503,7 @@ class AutomationEngine:
         success, x, y, conf, error = self.image_recognizer.find_image_on_screen(template_path, region, confidence)
         if success:
             self.log(f"找到图像，位置: ({x}, {y})，置信度: {conf:.3f}")
-            self.mouse_controller.click(x, y, button=button, clicks=clicks)
-            self.log(f"已点击位置: ({x}, {y})")
+            self._click_at_match(x, y, button=button, clicks=clicks)
             if delay_after > 0:
                 time.sleep(delay_after)
             return True, None
@@ -287,7 +518,7 @@ class AutomationEngine:
             target_x = x + offset_x
             target_y = y + offset_y
             self.log(f"找到图像，点击相对位置: ({target_x}, {target_y})")
-            self.mouse_controller.click(target_x, target_y, button=button)
+            self._click_at_match(target_x, target_y, button=button)
             if delay_after > 0:
                 time.sleep(delay_after)
             return True, None
@@ -300,8 +531,7 @@ class AutomationEngine:
         success, x, y, conf, error = self.image_recognizer.wait_for_image(template_path, timeout, region=region, confidence=confidence)
         if success:
             self.log(f"图像出现，位置: ({x}, {y})")
-            self.mouse_controller.click(x, y, button=button)
-            self.log(f"已点击位置: ({x}, {y})")
+            self._click_at_match(x, y, button=button)
             if delay_after > 0:
                 time.sleep(delay_after)
             return True, None
@@ -385,6 +615,7 @@ class FlowEngine:
         self.variables = {}
         self._stop_event = threading.Event()
         self.target_hwnd = None
+        self.background_mode = False
 
     def set_debug_callback(self, callback):
         self.debug_callback = callback
@@ -426,7 +657,15 @@ class FlowEngine:
             self.log("错误: 没有流程步骤")
             return False
         self.loop_count = loop_count
-        if self.target_hwnd:
+        self.automation.set_background(self.background_mode, self.target_hwnd)
+        if self.background_mode and self.target_hwnd:
+            try:
+                if ensure_window_visible(self.target_hwnd):
+                    self.log("目标窗口已最小化，已静默恢复（不抢焦点）")
+                self.log("后台模式：不切换前台，使用窗口消息执行")
+            except Exception as e:
+                self.log(f"后台模式初始化失败: {e}")
+        elif self.target_hwnd:
             try:
                 windll.user32.SetForegroundWindow(self.target_hwnd)
                 windll.user32.ShowWindow(self.target_hwnd, 9)
@@ -582,23 +821,42 @@ class FlowEngine:
             'UP': 'up', 'DOWN': 'down', 'LEFT': 'left', 'RIGHT': 'right',
             'SHIFT': 'shift', 'CTRL': 'ctrl', 'ALT': 'alt',
         }
+        use_bg = self.background_mode and self.target_hwnd
         for i in range(press_count):
             if not self.running:
                 return True, None
-            if key.upper() in key_map:
-                pyautogui.press(key_map[key.upper()])
-            elif len(key) == 1:
-                pyautogui.press(key.lower())
+            if use_bg:
+                try:
+                    key_press(self.target_hwnd, key, press_duration / 1000.0)
+                except Exception as e:
+                    self.log(f"后台按键失败，回退前台按键: {e}")
+                    use_bg = False
+                    self._send_foreground_key(key, key_map)
             else:
-                pyautogui.press(key.lower())
+                self._send_foreground_key(key, key_map)
             if i < press_count - 1:
                 time.sleep(interval / 1000.0)
         return True, None
+
+    @staticmethod
+    def _send_foreground_key(key, key_map):
+        if key.upper() in key_map:
+            pyautogui.press(key_map[key.upper()])
+        elif len(key) == 1:
+            pyautogui.press(key.lower())
+        else:
+            pyautogui.press(key.lower())
 
     def _execute_mouse_move(self, params):
         x = params.get('x', 0)
         y = params.get('y', 0)
         duration = params.get('duration', 0.2)
+        if self.background_mode and self.target_hwnd:
+            pt = screen_to_client(self.target_hwnd, x, y)
+            if pt is not None:
+                background_mouse_move(self.target_hwnd, pt[0], pt[1])
+                self.log(f"后台移动鼠标到客户区: ({pt[0]}, {pt[1]})")
+                return True, None
         self.log(f"移动鼠标到: ({x}, {y})")
         self.automation.mouse_controller.move_to(x, y, duration)
         return True, None
@@ -1737,6 +1995,26 @@ del "%~f0"
                      justify='center', fg_color=C['input'], border_color=C['border'],
                      text_color=C['fg'], font=self._font()).pack(side='left')
 
+        r2 = ctk.CTkFrame(body, fg_color='transparent')
+        r2.pack(fill='x', pady=(10, 0))
+        self.background_var = tk.BooleanVar(value=bool(self.config.get('background_mode', False)))
+        ctk.CTkCheckBox(r2, text="后台模式", variable=self.background_var,
+                        command=self._on_background_toggle,
+                        font=self._font(), text_color=C['fg'],
+                        fg_color=C['accent'], hover_color=C['accent_h'],
+                        border_color=C['border'], checkmark_color='#ffffff').pack(side='left', padx=(0, 10))
+        ctk.CTkLabel(r2, text="不抢前台、窗口被遮挡也能识别与点击；若窗口不支持会自动回退前台",
+                     font=self._font(12), text_color=C['dim']).pack(side='left')
+
+    def _on_background_toggle(self):
+        enabled = bool(self.background_var.get())
+        self.config['background_mode'] = enabled
+        save_config(self.config)
+        if enabled:
+            self._log_message("已开启后台模式：流程执行时不切换前台窗口")
+        else:
+            self._log_message("已关闭后台模式：流程执行时使用前台模式")
+
     def _log_message(self, message):
         def update():
             if any(k in message for k in ('错误', '失败', '异常', '未找到')):
@@ -2278,8 +2556,12 @@ del "%~f0"
         self.flow_engine = FlowEngine(confidence_threshold=confidence)
         self.flow_engine.set_debug_callback(self._log_message)
         self.flow_engine.set_steps(self.flow_steps)
+        self.flow_engine.background_mode = bool(self.background_var.get())
         if self.auto_key_presser.window_manager.target_hwnd:
             self.flow_engine.target_hwnd = self.auto_key_presser.window_manager.target_hwnd
+        if self.flow_engine.background_mode and not self.flow_engine.target_hwnd:
+            self._log_message("警告: 后台模式需要先锁定游戏窗口，将按前台模式执行")
+            self.flow_engine.background_mode = False
         if self.flow_engine.start(loop_count=loop_count):
             self.flow_start_btn.configure(state='disabled')
             self.flow_stop_btn.configure(state='normal')
