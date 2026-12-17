@@ -1,0 +1,101 @@
+{
+  "steps": [
+    {
+      "step_type": "keyboard",
+      "params": {
+        "key": "G",
+        "press_count": 1,
+        "press_duration": 50,
+        "interval": 100
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.5
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "loop_start",
+      "params": {
+        "loop_count": 0,
+        "loop_until_image": "钓鱼收杆.png",
+        "loop_until_image_confidence": 0.8
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "image_click",
+      "params": {
+        "template_path": "钓鱼收杆.png",
+        "button": "left",
+        "clicks": 1,
+        "confidence": 0.8,
+        "delay_before": 0.0,
+        "delay_after": 0.5,
+        "on_fail": "continue"
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.25
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "image_click",
+      "params": {
+        "template_path": "钓鱼收杆.png",
+        "button": "left",
+        "clicks": 1,
+        "confidence": 0.8,
+        "delay_before": 0.0,
+        "delay_after": 0.5,
+        "on_fail": "continue"
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "loop_end",
+      "params": {},
+      "enabled": true
+    },
+    {
+      "step_type": "image_click",
+      "params": {
+        "template_path": "钓鱼收杆.png",
+        "button": "left",
+        "clicks": 1,
+        "confidence": 0.8,
+        "delay_before": 0.0,
+        "delay_after": 0.5,
+        "on_fail": "continue"
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.25
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "image_click",
+      "params": {
+        "template_path": "收获.png",
+        "button": "left",
+        "clicks": 1,
+        "confidence": 0.8,
+        "delay_before": 0.0,
+        "delay_after": 0.5,
+        "on_fail": "continue"
+      },
+      "enabled": true
+    }
+  ]
+}

@@ -8,12 +8,13 @@ a = Analysis(
     datas=[
         ('assets/app.ico', 'assets'),
         ('assets/tray.png', 'assets'),
+        ('assets/check.svg', 'assets'),
     ],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['PyQt5', 'PyQt6', 'PySide2', 'tkinter', 'customtkinter'],
     noarchive=False,
     optimize=0,
 )

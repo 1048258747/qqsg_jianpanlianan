@@ -1,0 +1,97 @@
+{
+  "steps": [
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 3.0
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "loop_start",
+      "params": {
+        "loop_count": 0,
+        "loop_until_image": "河伯入口点击进入.png",
+        "loop_until_image_confidence": 0.8
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.1
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "keyboard",
+      "params": {
+        "key": "G",
+        "press_count": 1,
+        "press_duration": 50,
+        "interval": 100
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.1
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "image_check",
+      "params": {
+        "template_path": "河伯无法进入.png",
+        "confidence": 0.8,
+        "condition": "exists",
+        "if_true_goto": null,
+        "if_false_goto": 11
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.1
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "keyboard",
+      "params": {
+        "key": "ESC",
+        "press_count": 1,
+        "press_duration": 50,
+        "interval": 100
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.1
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "loop_end",
+      "params": {},
+      "enabled": true
+    },
+    {
+      "step_type": "image_click",
+      "params": {
+        "template_path": "河伯入口点击进入.png",
+        "button": "left",
+        "clicks": 1,
+        "confidence": 0.8,
+        "delay_before": 0.0,
+        "delay_after": 0.5,
+        "on_fail": "continue"
+      },
+      "enabled": true
+    }
+  ]
+}

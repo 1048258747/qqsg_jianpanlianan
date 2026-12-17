@@ -1,0 +1,48 @@
+{
+  "steps": [
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.5
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "keyboard",
+      "params": {
+        "key": "E",
+        "press_count": 1,
+        "press_duration": 50,
+        "interval": 100
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 0.2
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "image_click",
+      "params": {
+        "template_path": "亲密度提升.png",
+        "button": "left",
+        "clicks": 2,
+        "confidence": 0.8,
+        "delay_before": 0.0,
+        "delay_after": 0.5,
+        "on_fail": "continue"
+      },
+      "enabled": true
+    },
+    {
+      "step_type": "delay",
+      "params": {
+        "duration": 1.0
+      },
+      "enabled": true
+    }
+  ]
+}
